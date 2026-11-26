@@ -1,0 +1,1080 @@
+---
+title: "ANALISIS DE ALIMENTOS%"
+author: "BERNARDINO MUÑOZ KARLA VERÓNICA - PADILLA MARIN JOCELYN - VIURQUIS NAVA DULCE MARÍA"
+lang: es
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-title: "Contenido"
+    code-fold: true
+    df-print: paged
+    theme: cosmo
+    fontsize: 1.1rem
+    embed-resources: true
+    grid:
+      sidebar-width: 250px
+      body-width: 1000px
+      margin-width: 250px
+      gutter-width: 1.5rem
+editor: source
+---
+
+```{=html}
+<style>
+main.content {
+text-align: justify}
+</style>
+```
+
+```{r}
+#| code-fold: true
+#| warning: false
+#| message: false
+
+library(tidyverse)
+library(sf)          # Para datos espaciales
+library(viridis)     # Para paletas de colores
+library(scales)      # Para mejorar ejes en gráficos
+library(knitr)
+library(kableExtra)
+library(multcomp)    # Prueba de Tukey
+library(factoextra)  # PCA
+library(FactoMineR)  # PCA
+
+library(corrplot)
+library(plotly)
+
+select <- dplyr::select
+```
+
+# INTRODUCCIÓN
+
+El propósito de este proyecto es conocer en qué gastan su dinero las familias mexicanas; con información obtenida de ENIGH, realizada por el INEGI para medir los ingresos y gastos de la población. Se analiza cómo se distribuye el gasto en alimentos en los 32 estados de México, analizando 15 categorías de alimentos (como carnes, verduras, cereales, etc.)
+
+Para estudiar los patrones de consumo del país, el análisis se divide en las siguientes etapas:
+
+1.  Análisis Exploratorio de Datos (EDA): Se revisan los datos con promedios, mapas y gráficos (como diagramas de caja y mapas de calor) para observar qué alimentos se compran más y cómo se relacionan entre sí.
+2.  Estimación por intervalos: Se construyen intervalos de confianza para la media y la varianza del gasto en carnes, a nivel nacional y por zona.
+3.  Pruebas de hipótesis: Se contrasta si el gasto en carnes de las zonas Norte y Sur difiere del promedio nacional y entre sí.
+4.  Análisis de Varianza (ANOVA): Se comparan las regiones Norte, Centro y Sur para comprobar con pruebas estadísticas si la forma de gastar en alimentos cambia de manera importante según la zona del país.
+5.  Multicolinealidad (VIF): Se mide qué tanto se repite la información entre las categorías de alimentos.
+6.  Análisis de Componentes Principales (PCA): Se resumen las 15 categorías de alimentos en unos pocos grupos clave para graficar y detectar fácilmente qué estados tienen hábitos de alimentación parecidos.
+7.  Análisis de Clusters: Se agrupan los estados con patrones de gasto similares mediante agrupamiento jerárquico y K-means.
+
+# Carga de base de datos
+
+```{r}
+#| warning: false
+#| message: false
+
+alimentos <- read_csv("alimentos_porcentaje.csv",
+                      col_types = cols(CVE_ENT = col_character()))
+
+datos_factor <- c("CVE_ENT", "NOM_ENT", "ABR_ENT", "ZONA")
+
+alimentos <- alimentos |>
+  mutate(across(all_of(datos_factor), as_factor))
+
+alimentos$ZONA <- factor(alimentos$ZONA, levels = c("NORTE", "CENTRO", "SUR"))
+
+# Comprobación: todas
+```
+
+# Mapas por entidad
+
+```{r}
+#| warning: false
+#| message: false
+
+nacional_estado <- st_read("data_geo/00ent.shp", options = "ENCODING=LATIN1", quiet = TRUE)
+
+alimentos_mapa <- nacional_estado |>
+  left_join(alimentos |> mutate(CVE_ENT = as.character(CVE_ENT)), by = "CVE_ENT")
+```
+
+::: panel-tabset
+
+## Zonas geográficas
+
+```{r}
+#| fig-width: 8
+#| fig-height: 6
+#| fig-align: "center"
+
+ggplot(alimentos_mapa) +
+  geom_sf(aes(fill = ZONA), color = "gray50", linewidth = 0.5) +
+  scale_fill_viridis_d() +
+  labs(title = "Zonas Geográficas", caption = "Fuente: INEGI", fill = " ") +
+  theme_void() +
+  theme(plot.title = element_text(size = 16, face = "bold"))
+```
+
+El mapa muestra la división del país en las tres zonas geográficas que se utilizan a lo largo del análisis: Norte (10 estados), Centro (14 estados) y Sur (8 estados). Esta clasificación es la base para comparar el gasto en carnes entre regiones en los intervalos de confianza, las pruebas de hipótesis y el ANOVA.
+
+
+## Gasto en carnes por entidad
+
+```{r}
+#| fig-width: 8
+#| fig-height: 6
+#| fig-align: "center"
+
+ggplot(alimentos_mapa) +
+  geom_sf(aes(fill = carnes), color = "gray50", linewidth = 0.2) +
+  scale_fill_viridis_c(name = "Carnes (%)") +
+  labs(title = "Porcentaje del gasto en alimentos destinado a carnes",
+       caption = "Fuente: INEGI - ENIGH 2024") +
+  theme_void() +
+  theme(plot.title = element_text(size = 16, face = "bold"))
+```
+
+Los colores más claros indican un mayor porcentaje del gasto en alimentos destinado a carnes. Destaca Tabasco, con el valor más alto del país (30.33%), seguido de Chiapas (23.09%) y el Estado de México (21.11%). En general, los estados del norte presentan tonos más oscuros, es decir, destinan una menor proporción de su gasto en alimentos a carnes, lo que ya sugiere un patrón regional que se analiza más adelante.
+
+
+:::
+
+# Análisis exploratorio: gasto en carnes (%)
+
+```{r}
+tema <- theme_bw() +
+  theme(
+    plot.title = element_text(size = 15, face = "bold"),
+    plot.subtitle = element_text(size = 13),
+    axis.text.x = element_text(size = 12),
+    axis.text.y = element_text(size = 12),
+    axis.title.x = element_text(face = "bold", size = 13),
+    axis.title.y = element_text(face = "bold", size = 13),
+    panel.grid.minor.y = element_blank(),
+    panel.grid.major.x = element_blank(),
+    panel.background = element_rect(fill = "#FAFAFA", color = NA)
+  )
+```
+
+## Medidas de tendencia central y de dispersión
+
+```{r}
+x <- alimentos$carnes
+n <- length(x)
+
+medidas <- data.frame(
+  Medida = c("n", "Media", "Mediana", "Mínimo", "Máximo", "Rango",
+             "Desviación media", "Varianza", "Desviación estándar",
+             "Coeficiente de variación (%)", "Q1", "Q3",
+             "Rango intercuartílico", "Asimetría"),
+  Valor = c(n,
+            mean(x),
+            median(x),
+            min(x),
+            max(x),
+            max(x) - min(x),
+            mean(abs(x - mean(x))),
+            var(x),
+            sd(x),
+            sd(x) / mean(x) * 100,
+            quantile(x, 0.25),
+            quantile(x, 0.75),
+            IQR(x),
+            mean((x - mean(x))^3) / sd(x)^3)
+)
+
+kable(medidas, digits = 3, align = "lc") |>
+  kable_styling(c("striped", "hover"), full_width = FALSE)
+```
+
+En promedio, los estados destinan 17.53% de su gasto en alimentos a carnes, mientras que la mediana es de 16.87%. Que la media sea mayor que la mediana, junto con una asimetría positiva (≈ 1.44), indica que existen estados con valores muy altos que jalan el promedio hacia arriba. La desviación estándar es de 3.50 puntos porcentuales y el coeficiente de variación de 19.96%, por lo que la dispersión entre estados es moderada. El 50% central de los estados se ubica entre 15.37% (Q1) y 18.90% (Q3), y el rango va de 11.84% (San Luis Potosí) a 30.33% (Tabasco).
+
+
+## Gráficas de distribución
+
+::: panel-tabset
+
+### Histograma
+
+```{r}
+#| fig-width: 7
+#| fig-align: center
+
+ggplot(alimentos) +
+  geom_histogram(aes(carnes), color = "black", fill = "darkolivegreen",
+                 boundary = min(alimentos$carnes), binwidth = 2) +
+  labs(title = "Distribución del gasto en carnes",
+       x = "Carnes (%)", y = "Frecuencia") +
+  tema
+```
+
+La gran mayoría de los estados destina entre 14% y 20% de su gasto en alimentos a carne y solo una minoría está en las orillas.
+
+
+### Gráfica de densidad
+
+```{r}
+#| fig-width: 7
+#| fig-align: center
+
+ggplot(alimentos) +
+  geom_density(aes(carnes), color = "black", fill = "bisque2", alpha = 0.6) +
+  labs(title = "Distribución del gasto en carnes",
+       x = "Carnes (%)", y = "Densidad") +
+  tema
+```
+
+La cima de la montaña está alrededor del 15.5% - 16.5%, donde se concentran la mayoría de los estados, seguida de una caída hasta una cola larga hacia la derecha que indica la existencia de estados que gastan más en carne, hasta alrededor de un 30%. La distribución no es simétrica.
+
+
+### BoxPlot
+
+```{r}
+#| fig-width: 7
+#| fig-align: center
+
+ggplot(alimentos, aes(x = "", y = carnes)) +
+  geom_boxplot(fill = "#A2CD5A", color = "#8B7355", alpha = 0.8,
+               outlier.color = "red", outlier.size = 2.5, width = 0.5) +
+  geom_jitter(alpha = 0.4, color = "#556B2F", size = 1.5, width = 0.1) +
+  geom_text(data = filter(alimentos, ABR_ENT == "TAB"),
+            aes(label = ABR_ENT), hjust = -0.5, fontface = "bold") +
+  scale_y_continuous(breaks = pretty_breaks(n = 8),
+                     labels = function(x) paste(x, "%")) +
+  labs(title = "Distribución del gasto en carnes",
+       subtitle = "32 entidades federativas", y = "Carnes (%)", x = "") +
+  tema
+```
+
+El gráfico muestra un único dato atípico: Tabasco (30.33% de gasto en carnes), que rebasa el límite superior del boxplot (Q3 + 1.5·RIC ≈ 24.20%).
+
+
+### Gráfico de Violin
+
+```{r}
+#| fig-width: 7
+#| fig-align: center
+
+ggplot(alimentos, aes(x = "", y = carnes)) +
+  geom_violin(fill = "#A2CD5A", color = "#6E8B3D", alpha = 0.8,
+              trim = FALSE, linewidth = 0.8) +
+  geom_boxplot(width = 0.15, fill = "white", color = "#6E8B3D",
+               outlier.color = "darkgoldenrod4", outlier.size = 1.5) +
+  stat_summary(fun = median, geom = "point", shape = 21, size = 3,
+               fill = "white", color = "#6E8B3D", stroke = 1.5) +
+  scale_y_continuous(breaks = pretty_breaks(n = 8),
+                     labels = function(x) paste(x, "%")) +
+  labs(title = "Distribución del gasto en carnes",
+       subtitle = "32 entidades federativas", y = "Carnes (%)", x = "") +
+  tema
+```
+
+Se evidencia una alta densidad de estados con patrones de gasto muy similares entre el 15% y 19% y después del 22% los altos gastos en carne son fenómenos aislados.
+
+
+### Q-Q Plot (comparación de cuantiles)
+
+```{r}
+#| fig-width: 7
+#| fig-align: center
+
+ggplot(alimentos, aes(sample = carnes)) +
+  stat_qq(color = "#A2CD5A", size = 2) +
+  stat_qq_line(color = "#8B6508", linewidth = 1, linetype = "dashed") +
+  labs(title = "Gráfico Q-Q para Normalidad",
+       subtitle = "Gasto en carnes (%)",
+       x = "Cuantiles Teóricos (Distribución Normal)",
+       y = "Cuantiles Muestrales (Carnes %)") +
+  tema
+```
+
+Notamos que los datos siguen una forma normal en el centro, sin embargo nos muestra datos extremos que rompen la simetría.
+
+
+### Dot Plot por entidad
+
+```{r}
+#| fig-width: 7
+#| fig-height: 9
+#| fig-align: center
+
+ggplot(alimentos, aes(x = carnes, y = reorder(ABR_ENT, carnes), color = ZONA)) +
+  geom_segment(aes(x = 0, xend = carnes, yend = reorder(ABR_ENT, carnes)),
+               linewidth = 0.5, alpha = 0.7) +
+  geom_point(size = 3) +
+  geom_vline(xintercept = mean(alimentos$carnes),
+             linetype = "dashed", color = "firebrick") +
+  scale_color_viridis_d() +
+  labs(title = "Gasto en carnes por entidad",
+       subtitle = "Línea punteada: media nacional",
+       x = "Carnes (%)", y = "Entidad", color = "Zona") +
+  tema
+```
+
+Los estados que gastan menos en carne son San Luis Potosí y Durango, los que gastan más son Tabasco, Chiapas y el Estado de México. Además, podemos observar que todos los estados del norte están por debajo de la media.
+
+
+:::
+
+# Gasto en carnes por zona
+
+::: panel-tabset
+
+## Medias nacional y por zona
+
+```{r}
+estadisticas_nacional <- alimentos |>
+  summarise(
+    observaciones = n(),
+    carnes = mean(carnes)
+  )
+
+estadisticas_zona <- alimentos |>
+  group_by(ZONA) |>
+  summarise(
+    observaciones = n(),
+    carnes_zona = mean(carnes),
+    .groups = "drop"
+  )
+
+estadisticas_nacional
+estadisticas_zona
+```
+
+## Boxplot por zona
+
+```{r}
+#| fig-width: 8
+#| fig-height: 6
+#| fig-align: "center"
+
+ggplot(alimentos, aes(x = ZONA, y = carnes)) +
+  geom_boxplot(aes(fill = ZONA), outlier.color = "red", outlier.size = 1.5,
+               show.legend = FALSE, alpha = 0.4) +
+  geom_hline(yintercept = estadisticas_nacional$carnes, linetype = "dashed",
+             color = "blue", linewidth = 1.2) +
+  geom_point(data = estadisticas_zona, aes(x = ZONA, y = carnes_zona),
+             color = "darkgreen", size = 3) +
+  labs(title = "Gasto en carnes por zona",
+       x = "Zona Geográfica", y = "Carnes (%)") +
+  tema
+```
+
+La zona que más gasta en carne es la zona Sur (20.31%), la zona Centro está solo un poco arriba de la media (17.80%) y la zona Norte está muy por debajo de la media (14.93%) además de que todos sus estados gastan casi lo mismo.
+
+
+:::
+
+# Relación entre rubros
+
+::: panel-tabset
+
+## Mapa de calor de correlaciones
+
+```{r}
+#| fig-width: 9
+#| fig-height: 9
+#| fig-align: center
+
+matriz_cor <- cor(alimentos |> select(cereales:ali_fuera))
+
+corrplot(matriz_cor, method = "color", type = "upper",
+         addCoef.col = "black", number.cex = 0.6,
+         tl.col = "black", tl.srt = 45)
+```
+
+Correlación positiva (+1):
+
+- Frutas y verduras (+0.68)
+- Cereales y verduras (+0.67)
+
+Correlación opuesta (-1):
+
+- Verduras y bebidas (-0.79)
+
+Los estados que gastan más en la canasta básica (verduras, frutas, cereales) tienden a gastar menos en bebidas y alimentos procesados, y viceversa.
+
+
+## Relación entre cereales y carnes
+
+```{r}
+#| fig-width: 7
+#| fig-align: center
+
+ggplot(alimentos, aes(x = cereales, y = carnes)) +
+  geom_point(color = "#4A90E2", size = 3, alpha = 0.8) +
+  geom_smooth(method = "lm", color = "#E74C3C", se = TRUE) +
+  labs(title = "Relación entre gasto en cereales y carnes",
+       x = "Cereales (%)", y = "Carnes (%)") +
+  tema
+
+cor(alimentos$cereales, alimentos$carnes)
+```
+
+No tienen relación, lo que una familia gasta en cereales (tortilla, pan, etc.) no hace que compre ni más ni menos carne.
+
+
+:::
+
+# Estimación por intervalos
+
+::: panel-tabset
+
+## Intervalo de confianza para la media nacional
+
+```{r}
+x <- alimentos$carnes
+n <- length(x)
+media <- mean(x)
+s <- sd(x)
+alfa <- 0.05
+
+t_tabla <- qt(1 - alfa/2, df = n - 1)
+error_est <- s / sqrt(n)
+
+li <- media - t_tabla * error_est
+ls <- media + t_tabla * error_est
+
+cat("Media =", media, "\n")
+cat("t de tablas =", t_tabla, "\n")
+cat("IC 95%: [", li, ",", ls, "]\n")
+
+# Comprobación con R
+t.test(x, conf.level = 0.95)$conf.int
+```
+
+Con un 95% de confianza, el porcentaje promedio del gasto en alimentos destinado a carnes se encuentra entre 16.27% y 18.79%. Es decir, aunque la media muestral es 17.53%, el valor verdadero podría estar en cualquier punto de ese rango. Se utilizó la distribución t de Student porque no se conoce la varianza poblacional, y el resultado coincide con el obtenido con la función `t.test()`.
+
+## Intervalo de confianza para la varianza
+
+```{r}
+s2 <- var(x)
+
+li_var <- (n - 1) * s2 / qchisq(1 - alfa/2, df = n - 1)
+ls_var <- (n - 1) * s2 / qchisq(alfa/2, df = n - 1)
+
+cat("Varianza =", s2, "\n")
+cat("IC 95% varianza: [", li_var, ",", ls_var, "]\n")
+```
+
+Con un 95% de confianza, la varianza del gasto en carnes se encuentra entre 7.87 y 21.63, lo que equivale a una desviación estándar de entre 2.80 y 4.65 puntos porcentuales. El intervalo no es simétrico alrededor de la varianza muestral (12.24) porque se construye con la distribución ji-cuadrada, que no es simétrica.
+
+
+## Intervalos de confianza por zona
+
+```{r}
+#| fig-width: 8
+#| fig-height: 5
+#| fig-align: center
+
+ic_zona <- alimentos |>
+  group_by(ZONA) |>
+  summarise(
+    n = n(),
+    media = mean(carnes),
+    s = sd(carnes),
+    .groups = "drop"
+  ) |>
+  mutate(
+    t_tabla = qt(0.975, df = n - 1),
+    li = media - t_tabla * s / sqrt(n),
+    ls = media + t_tabla * s / sqrt(n)
+  )
+
+kable(ic_zona, digits = 2) |>
+  kable_styling(c("striped", "hover"), full_width = FALSE)
+
+ggplot(ic_zona, aes(x = ZONA, y = media, color = ZONA)) +
+  geom_point(size = 4) +
+  geom_errorbar(aes(ymin = li, ymax = ls), width = 0.2, linewidth = 1) +
+  geom_hline(yintercept = mean(alimentos$carnes), linetype = "dashed", color = "firebrick") +
+  scale_color_viridis_d() +
+  labs(title = "Intervalos de confianza al 95% del gasto en carnes por zona",
+       subtitle = "Línea punteada: media nacional",
+       x = "Zona", y = "Carnes (%)") +
+  tema +
+  theme(legend.position = "none")
+```
+
+- **Norte:** [14.24%, 15.62%]. Es el intervalo más angosto porque sus estados gastan casi lo mismo en carne. Además, queda completamente por debajo de la media nacional.
+- **Centro:** [16.28%, 19.32%]. Contiene a la media nacional, por lo que su comportamiento es muy cercano al promedio del país.
+- **Sur:** [16.44%, 24.18%]. Es el intervalo más ancho, ya que solo tiene 8 estados y son muy diferentes entre sí (en especial por Tabasco).
+
+El intervalo del Norte no se cruza con el del Sur, lo que es una primera señal de que sus medias son diferentes. Tampoco se cruza con el del Centro; sin embargo, en la prueba de Tukey esa diferencia resultó apenas marginal (p = 0.062), porque Tukey utiliza una varianza común para las tres zonas, que se ve aumentada por la gran dispersión del Sur.
+
+
+:::
+
+# Pruebas de hipótesis
+
+::: panel-tabset
+
+## Norte vs media nacional
+
+```{r}
+mu0 <- mean(alimentos$carnes)
+
+norte <- alimentos$carnes[alimentos$ZONA == "NORTE"]
+n_norte <- length(norte)
+
+T_norte <- (mean(norte) - mu0) / (sd(norte) / sqrt(n_norte))
+t_crit_norte <- qt(0.05, df = n_norte - 1)
+p_norte <- pt(T_norte, df = n_norte - 1)
+
+cat("T calculada =", T_norte, "\n")
+cat("t crítica =", t_crit_norte, "\n")
+cat("p-valor =", p_norte, "\n")
+
+# Comprobación con R
+t.test(norte, mu = mu0, alternative = "less")
+```
+
+- H₀: μ_Norte = 17.53%
+- H₁: μ_Norte < 17.53%
+
+El estadístico T = −8.52 es mucho menor que la t crítica (−1.83) y el p-valor (≈ 0.0000066) es menor a 0.05, por lo que se rechaza H₀. Existe evidencia estadística de que los estados del Norte destinan un porcentaje del gasto en alimentos a carnes significativamente menor que el promedio nacional.
+
+## Sur vs media nacional
+
+```{r}
+sur <- alimentos$carnes[alimentos$ZONA == "SUR"]
+n_sur <- length(sur)
+
+T_sur <- (mean(sur) - mu0) / (sd(sur) / sqrt(n_sur))
+t_crit_sur <- qt(0.95, df = n_sur - 1)
+p_sur <- pt(T_sur, df = n_sur - 1, lower.tail = FALSE)
+
+cat("T calculada =", T_sur, "\n")
+cat("t crítica =", t_crit_sur, "\n")
+cat("p-valor =", p_sur, "\n")
+
+t.test(sur, mu = mu0, alternative = "greater")
+```
+
+- H₀: μ_Sur = 17.53%
+- H₁: μ_Sur > 17.53%
+
+El estadístico T = 1.70 es menor que la t crítica (1.89) y el p-valor (≈ 0.067) es mayor a 0.05, por lo que no se rechaza H₀.
+
+
+```{r}
+#| fig-width: 7
+#| fig-align: center
+
+ggplot(data.frame(x = c(-4, 4)), aes(x)) +
+  stat_function(fun = dt, args = list(df = n_sur - 1), linewidth = 1) +
+  geom_vline(xintercept = t_crit_sur, linetype = "dashed", color = "blue") +
+  geom_vline(xintercept = T_sur, color = "red", linewidth = 1) +
+  labs(title = "Distribución t con 7 grados de libertad",
+       subtitle = "Azul: t crítica | Rojo: T calculada (Sur)",
+       x = "t", y = "Densidad") +
+  tema
+```
+
+En la gráfica, la línea roja (T calculada) queda a la izquierda de la línea azul (t crítica), es decir, fuera de la región de rechazo. Aunque el Sur tiene la media más alta (20.31%), son solo 8 estados y muy diferentes entre sí: Tabasco eleva la media, pero también aumenta mucho la desviación estándar. Con tanta variabilidad, la prueba no tiene evidencia suficiente para afirmar que el Sur gasta más que el promedio nacional. Esto muestra que una media más alta no siempre implica una diferencia estadísticamente significativa.
+
+
+## Norte vs Sur
+
+```{r}
+T_ns <- (mean(norte) - mean(sur)) / sqrt(var(norte)/n_norte + var(sur)/n_sur)
+cat("T calculada =", T_ns, "\n")
+
+t.test(norte, sur)
+```
+
+- H₀: μ_Norte = μ_Sur
+- H₁: μ_Norte ≠ μ_Sur
+
+Se utilizó la prueba t de Welch, que no supone varianzas iguales; esto es importante porque el Sur varía mucho más que el Norte. El estadístico T = −3.23 y el p-valor ≈ 0.013 < 0.05 llevan a rechazar H₀: el Norte y el Sur sí son diferentes, con una diferencia promedio de 5.38 puntos porcentuales y un intervalo de confianza de la diferencia que no incluye el cero. Este resultado coincide con los intervalos de confianza por zona y con la prueba de Tukey.
+
+## Prueba de normalidad (Shapiro-Wilk)
+
+```{r}
+shapiro.test(alimentos$carnes)
+```
+
+- H₀: los datos siguen una distribución normal
+- H₁: los datos no siguen una distribución normal
+
+El p-valor (≈ 0.0025) es menor a 0.05, por lo que se rechaza la normalidad. Esto se debe principalmente al valor atípico de Tabasco, lo mismo que se observaba en el gráfico Q-Q. Como la normalidad es un supuesto de las pruebas t y del ANOVA, sus resultados deben tomarse con cierta cautela; aun así, estas pruebas suelen ser robustas ante desviaciones moderadas.
+
+
+:::
+
+# ANOVA: gasto en carnes por zona
+
+::: panel-tabset
+
+## Variación entre los grupos (SSB)
+
+```{r}
+SSB_df <- estadisticas_zona |>
+  mutate(Dif_Square = (carnes_zona - estadisticas_nacional$carnes)^2,
+         DSW = Dif_Square * observaciones)
+
+SSB <- sum(SSB_df$DSW)
+cat("SSB = ", SSB)
+```
+
+SSB = 130.70 mide qué tanto se alejan las zonas de la media nacional, contemplando los estados que tiene cada zona. La media nacional de gasto en carnes es 17.53%, y por zona es Norte 14.9%, Centro 17.8% y Sur 20.3%. Esas diferencias entre zonas suman 130.70; es la parte de la variación que corresponde a en qué zona está el estado. Es la variación entre los grupos.
+
+
+## Variación dentro de los grupos (SSW)
+
+```{r}
+SSW_df <- alimentos |>
+  select(ZONA, carnes) |>
+  left_join(estadisticas_zona |> select(ZONA, carnes_zona), by = "ZONA") |>
+  mutate(Dif_Square = (carnes - carnes_zona)^2)
+
+SSW <- sum(SSW_df$Dif_Square)
+cat("SSW = ", SSW)
+```
+
+SSW = 248.71 mide qué tanto se alejan los estados de la media de su propia zona; por ejemplo, aunque dos estados sean de una misma zona, no gastan lo mismo en carne. Esa variación entre estados suma 248.71 y es la que la zona no explica.
+
+**Variación total y R²:**
+
+- Total = 130.70 + 248.71 = 379.41
+- R² = 130.70 / 379.41 ≈ 34.4%
+
+La zona explica alrededor de un tercio de las diferencias en el gasto en carnes. El 65.6% restante son diferencias entre estados de la misma zona.
+
+
+## Estadística F
+
+```{r}
+k <- 3
+n <- nrow(alimentos)
+
+F_estadistica <- (SSB / (k - 1)) / (SSW / (n - k))
+F_critico <- qf(0.95, df1 = k - 1, df2 = n - k)
+p_valor <- pf(F_estadistica, df1 = k - 1, df2 = n - k, lower.tail = FALSE)
+
+cat("F calculada =", F_estadistica, "\n")
+cat("F crítica (95%) =", F_critico, "\n")
+cat("p-valor =", p_valor)
+```
+
+Para calcular la estadística F, dividimos la variación entre grupos entre la variación dentro de los grupos. Nos arrojó un resultado de 7.62, lo que quiere decir que la variación entre las zonas es 7.62 veces mayor que la variación dentro de ellas.
+
+F crítica es un valor de referencia que nos permite decidir si las diferencias encontradas son suficientemente grandes para considerarse estadísticamente significativas. En nuestro caso, F crítica toma valor de 3.33, y como nuestra estadística F de 7.62 es mayor que F crítica de 3.33, tenemos evidencia para rechazar la hipótesis nula.
+
+Tenemos un p-valor de 0.0022 o 0.22%; como es menor a 0.05 (5%), el resultado se considera estadísticamente significativo.
+
+
+```{r}
+#| fig-width: 7
+#| fig-align: center
+
+ggplot(data.frame(x = c(0, 10)), aes(x)) +
+  stat_function(fun = df, args = list(df1 = k - 1, df2 = n - k), linewidth = 1) +
+  geom_vline(xintercept = F_critico, linetype = "dashed", color = "blue") +
+  geom_vline(xintercept = F_estadistica, color = "red", linewidth = 1) +
+  labs(title = "Distribución F (2, 29)",
+       subtitle = "Azul: F crítica | Rojo: F calculada",
+       x = "F", y = "Densidad") +
+  tema
+```
+
+En la gráfica de la distribución F(2, 29), la línea roja (F calculada = 7.62) queda a la derecha de la línea azul (F crítica = 3.33), es decir, dentro de la región de rechazo.
+
+
+## Comprobación con aov()
+
+```{r}
+carnes_aov <- aov(carnes ~ ZONA, data = alimentos)
+summary(carnes_aov)
+```
+
+La tabla de `aov()` confirma los valores calculados paso a paso. En conjunto con la estadística F, concluimos que existe evidencia estadística de que el gasto promedio en carnes es diferente entre las zonas Norte, Centro y Sur.
+
+Es importante aclarar que esta prueba no nos dice exactamente cuáles zonas tienen diferencias entre sí.
+
+
+:::
+
+## Prueba de Tukey
+
+```{r}
+#| fig-width: 8
+#| fig-height: 6
+#| fig-align: center
+
+carnes_tukey <- glht(carnes_aov, linfct = mcp(ZONA = "Tukey"))
+summary(carnes_tukey)
+
+carnes_tukey_labels <- cld(carnes_tukey)
+
+carnes_zona_labels <- data.frame(
+  ZONA = names(carnes_tukey_labels$mcletters$Letters),
+  tukey_label = carnes_tukey_labels$mcletters$Letters
+)
+
+carnes_q75 <- alimentos |>
+  group_by(ZONA) |>
+  summarise(q_75 = quantile(carnes, 0.75), .groups = "drop")
+
+carnes_zona_labels <- left_join(carnes_zona_labels, carnes_q75, by = "ZONA")
+
+ggplot(alimentos, aes(x = ZONA, y = carnes)) +
+  geom_boxplot(aes(fill = ZONA), outlier.color = "red", show.legend = FALSE, alpha = 0.4) +
+  geom_hline(yintercept = estadisticas_nacional$carnes, linetype = "dashed",
+             color = "blue", linewidth = 1.2) +
+  geom_point(data = estadisticas_zona, aes(x = ZONA, y = carnes_zona),
+             color = "darkgreen", size = 3) +
+  geom_label(data = carnes_zona_labels, aes(x = ZONA, y = q_75, label = tukey_label),
+             size = 5, vjust = -0.3) +
+  labs(title = "Gasto en carnes por zona (grupos de Tukey)",
+       x = "Zona Geográfica", y = "Carnes (%)") +
+  tema
+```
+
+La prueba de Tukey nos ayuda a comparar las zonas por pares; al hacer varias comparaciones es posible controlar el error.
+
+Del Centro al Norte se presenta una diferencia de 2.875 (p = 0.062), del Norte al Sur una diferencia de 5.385 (p = 0.002), y de Sur a Centro una diferencia de 2.509 (p = 0.147); resultando así estadísticamente significativa únicamente la diferencia entre el Norte y el Sur. En la gráfica, el Norte y el Sur tienen letras distintas, mientras que el Centro comparte letra con ambos, por lo que funciona como una zona de transición.
+
+
+# Multicolinealidad: Factor de Inflación de la Varianza (VIF)
+
+Como los rubros suman 100%, uno de ellos queda determinado por los demás (VIF infinito). Por ello se excluye `ali_fuera` del cálculo.
+
+```{r}
+alimentos_vif <- alimentos |> select(cereales:bebidas)
+
+# Ejemplo a mano: VIF de frutas
+modelo_frutas <- lm(frutas ~ ., data = alimentos_vif)
+R2_frutas <- summary(modelo_frutas)$r.squared
+VIF_frutas <- 1 / (1 - R2_frutas)
+
+cat("R² de frutas =", R2_frutas, "\n")
+cat("VIF de frutas =", VIF_frutas, "\n")
+```
+
+```{r}
+#| fig-width: 8
+#| fig-height: 6
+#| fig-align: center
+
+# VIF de todos los rubros
+vif_valores <- diag(solve(cor(alimentos_vif)))
+
+vif_tabla <- data.frame(rubro = names(vif_valores),
+                        VIF = round(vif_valores, 2)) |>
+  arrange(desc(VIF))
+
+kable(vif_tabla, row.names = FALSE, align = "lc") |>
+  kable_styling(c("striped", "hover"), full_width = FALSE)
+
+ggplot(vif_tabla, aes(x = reorder(rubro, VIF), y = VIF)) +
+  geom_col(fill = "#4A90E2") +
+  geom_hline(yintercept = 5, linetype = "dashed", color = "orange", linewidth = 1) +
+  geom_hline(yintercept = 10, linetype = "dashed", color = "red", linewidth = 1) +
+  coord_flip() +
+  labs(title = "Factor de Inflación de la Varianza por rubro",
+       subtitle = "Naranja: VIF = 5 | Rojo: VIF = 10",
+       x = "Rubro", y = "VIF") +
+  tema
+```
+
+El VIF mide qué tanto se puede explicar un rubro a partir de los demás: VIF = 1 / (1 − R²). Un VIF mayor a 5 indica que hay que poner atención, y mayor a 10 indica multicolinealidad fuerte.
+
+- **VIF > 10:** frutas (≈ 21.2), verduras (≈ 17.5), otros alimentos (≈ 11.1), bebidas (≈ 10.6) y azúcar (≈ 10.3).
+- **VIF entre 5 y 10:** cereales, café, pescado y huevo.
+- **VIF < 5:** aceites, carnes, leche, tubérculos y especias.
+
+Por ejemplo, el R² de frutas indica que alrededor del 95% de su variación se explica con los demás rubros. Los rubros con VIF alto coinciden con las correlaciones más fuertes del mapa de calor (verduras–frutas, verduras–bebidas), es decir, comparten mucha información. Por ello conviene resumirlos con un Análisis de Componentes Principales en lugar de analizarlos uno por uno. Carnes tiene un VIF bajo (≈ 4.3), por lo que se comporta de forma más independiente que el resto de los rubros.
+
+
+# PCA (Análisis de Componentes Principales)
+
+```{r}
+alimentos_num <- alimentos |> select(cereales:ali_fuera) |> as.data.frame()
+rownames(alimentos_num) <- alimentos$ABR_ENT
+
+PC_gasto <- prcomp(alimentos_num, scale. = TRUE, center = TRUE)
+```
+
+::: panel-tabset
+## Eigenvalores y varianzas
+
+```{r}
+eig_valor <- get_eigenvalue(PC_gasto)
+eig_tabla <- data.frame(PC = paste0("PC", 1:nrow(eig_valor)),
+                        Eigenvalor = round(eig_valor$eigenvalue, 3),
+                        Varianza = round(eig_valor$variance.percent, 2),
+                        Var_acu = round(eig_valor$cumulative.variance.percent, 2))
+
+kable(eig_tabla, align = "c",
+      col.names = c("Componente", "Eigenvalor", "% varianza", "% varianza acumulada")) |>
+  kable_styling(c("striped", "hover"), full_width = FALSE)
+```
+
+Los eigenvalores y varianzas nos permiten visualizar qué tan importante es cada componente. Los primeros 4 componentes tienen un eigenvalor mayor a 1 y nos explican cerca de un 80% (80.70%) de la información; PC1 y PC2 juntos explican el 51.62%. El último eigenvalor es prácticamente cero porque los 15 rubros suman 100%: si se conocen 14, el último queda determinado.
+
+
+## Scree plot
+
+```{r}
+fviz_eig(PC_gasto, addlabels = TRUE)
+```
+
+El scree plot nos permite acceder a estos datos de manera gráfica, visualizando más sutilmente con qué componentes conviene quedarnos.
+
+
+## Coeficientes (Loadings)
+
+```{r}
+kable(data.frame(PC_gasto$rotation), digits = 3, align = "c") |>
+  kable_styling(c("striped", "hover"), full_width = FALSE) |>
+  scroll_box(width = "100%", height = "300px")
+```
+
+Los coeficientes o loadings nos muestran que cuando un estado gasta más en algún alimento, gasta menos en algún otro; estos alimentos tienen signos opuestos, por lo tanto, van en direcciones contrarias.
+
+
+## Contribución variables
+
+```{r}
+fviz_pca_var(PC_gasto, col.var = "contrib",
+             gradient.cols = c("#1627dc", "#ffb600", "#ff2e16"), repel = TRUE)
+```
+
+Las contribuciones de las variables nos dicen qué alimentos pesan más en cada componente. Las flechas que apuntan hacia el mismo lado corresponden a rubros que se mueven juntos, y las que apuntan en sentido contrario, a rubros que se comportan de forma opuesta.
+
+
+## Contribución PC1
+
+```{r}
+fviz_contrib(PC_gasto, "var", axes = 1)
+```
+
+PC1 separa la comida básica que se cocina en casa (verduras, cereales, azúcar, aceites) de las bebidas, otros alimentos y la comida fuera de casa.
+
+
+## Contribución PC2
+
+```{r}
+fviz_contrib(PC_gasto, "var", axes = 2)
+```
+
+PC2 separa productos como huevo, café, especias y tubérculos de las frutas y la comida fuera de casa.
+
+
+## Biplot
+
+```{r}
+#| fig-width: 9
+#| fig-height: 7
+
+fviz_pca_biplot(PC_gasto,
+                habillage = alimentos$ZONA,
+                col.var = "black",
+                repel = TRUE)
+```
+
+El biplot es como un resumen de la prueba PCA: nos muestra que los estados que están cerca tienen hábitos de gasto parecidos; si un estado está hacia donde apunta una flecha, significa que gasta más en ese alimento, y los colores se asignan por zona; si llegan a mezclarse entre zonas, significa que tienen hábitos alimenticios parecidos. Destaca que Campeche, Quintana Roo y Yucatán, aunque pertenecen al Sur, se ubican del lado de los alimentos procesados y bebidas, alejados del resto de los estados del Sur, que se asocian con la canasta tradicional.
+
+:::
+
+El PCA complementa al ANOVA, que solo analizó carnes, al analizar los 15 alimentos en conjunto.
+
+# Análisis de Clusters
+
+```{r}
+mapa_cluster <- function(grupos, titulo, paleta = "Set3") {
+  grupos_df <- data.frame(ABR_ENT = names(grupos),
+                          cluster = as.factor(grupos))
+  datos_mapa <- alimentos_mapa |>
+    mutate(ABR_ENT = as.character(ABR_ENT)) |>
+    left_join(grupos_df, by = "ABR_ENT")
+
+  ggplot(datos_mapa) +
+    geom_sf(aes(fill = cluster), color = "gray50", linewidth = 0.5) +
+    labs(title = titulo, fill = "Cluster") +
+    scale_fill_brewer(palette = paleta) +
+    theme_void() +
+    theme(plot.title = element_text(size = 16, face = "bold"))
+}
+```
+
+El análisis de clusters agrupa a los estados que se parecen más en su forma de gastar en alimentos, considerando los 15 rubros a la vez. A diferencia del ANOVA, aquí no se le indica a R a qué zona pertenece cada estado: los grupos se forman únicamente a partir de los datos. Como todos los rubros están medidos en la misma unidad (%), se trabaja con los datos sin estandarizar, por lo que los rubros con mayor peso (carnes, comida fuera de casa, otros alimentos) influyen más en las distancias.
+
+
+## Distancias
+
+```{r}
+#| warning: false
+#| fig-width: 10
+#| fig-height: 10
+#| fig-align: "center"
+
+dist.eucl <- dist(alimentos_num)
+dist.eucl_plot <- fviz_dist(dist.eucl, lab_size = 6)
+ggplotly(dist.eucl_plot)
+```
+
+La matriz muestra la distancia euclidiana entre cada par de estados: los colores rojos indican estados con patrones de gasto parecidos (distancia pequeña) y los azules, estados muy diferentes. Los estados más parecidos entre sí son Coahuila y Nuevo León, Hidalgo y Morelos, Baja California Sur y Chihuahua, y Sinaloa y Sonora. Los más distintos son Yucatán frente a Chiapas, Tlaxcala, Ciudad de México y Tabasco. En promedio, Tabasco y Yucatán son los estados más alejados del resto, lo que anticipa que tenderán a separarse en los agrupamientos.
+
+
+## Agrupamiento jerárquico
+
+::: panel-tabset
+### Completo
+
+```{r}
+#| warning: false
+#| fig-width: 10
+#| fig-height: 8
+
+euc_comp_hc <- hclust(dist.eucl, method = "complete")
+fviz_dend(euc_comp_hc, k = 4, cex = 0.9, k_colors = "jco", rect = TRUE,
+          rect_border = "jco", rect_fill = TRUE)
+
+grp_euc_complete <- cutree(euc_comp_hc, k = 4)
+table(grp_euc_complete)
+
+fviz_cluster(list(data = alimentos_num, cluster = grp_euc_complete),
+             palette = "jco", ellipse.type = "convex", repel = TRUE,
+             show.clust.cent = FALSE, ggtheme = theme_bw())
+
+mapa_cluster(grp_euc_complete, "Clustering, linkage complete")
+```
+
+El enlace completo mide la distancia entre dos grupos usando los estados más lejanos de cada uno. Con 4 grupos se obtienen:
+
+- **Península:** Campeche, Quintana Roo y Yucatán.
+- **Centro-occidente:** Aguascalientes, Baja California, Colima, Ciudad de México, Jalisco, Michoacán, Nayarit y Querétaro.
+- **Centro-sur:** Chiapas, Hidalgo, Estado de México, Morelos, Oaxaca, Puebla, Tabasco, Tlaxcala y Veracruz.
+- **Norte y Bajío:** Baja California Sur, Coahuila, Chihuahua, Durango, Guanajuato, Guerrero, Nuevo León, San Luis Potosí, Sinaloa, Sonora, Tamaulipas y Zacatecas.
+
+Los grupos son relativamente equilibrados y el mapa muestra una clara relación con la geografía del país.
+
+
+### Single
+
+```{r}
+#| warning: false
+#| fig-width: 10
+#| fig-height: 8
+
+euc_single_hc <- hclust(dist.eucl, method = "single")
+fviz_dend(euc_single_hc, k = 4, cex = 0.7, k_colors = "jco", rect = TRUE,
+          rect_border = "jco", rect_fill = TRUE)
+
+grp_euc_single <- cutree(euc_single_hc, k = 4)
+
+fviz_cluster(list(data = alimentos_num, cluster = grp_euc_single),
+             palette = "jco", ellipse.type = "convex", repel = TRUE,
+             show.clust.cent = FALSE, ggtheme = theme_bw())
+
+mapa_cluster(grp_euc_single, "Clustering, linkage single")
+```
+
+El enlace simple mide la distancia entre los dos estados más cercanos de cada grupo, por lo que tiende a "encadenar" a los estados en un solo grupo grande. Con 4 grupos, deja solos a Chiapas y a Tabasco, forma el grupo de la Península (Campeche, Quintana Roo y Yucatán) y junta a todos los demás estados. Confirma que Chiapas y Tabasco son los estados más atípicos, pero sirve poco para clasificar al resto del país.
+
+
+### Average
+
+```{r}
+#| warning: false
+#| fig-width: 10
+#| fig-height: 8
+
+euc_ave_hc <- hclust(dist.eucl, method = "average")
+fviz_dend(euc_ave_hc, k = 4, cex = 0.7, k_colors = "jco", rect = TRUE,
+          rect_border = "jco", rect_fill = TRUE)
+
+grp_euc_ave <- cutree(euc_ave_hc, k = 4)
+
+fviz_cluster(list(data = alimentos_num, cluster = grp_euc_ave),
+             palette = "jco", ellipse.type = "convex", repel = TRUE,
+             show.clust.cent = FALSE, ggtheme = theme_bw())
+
+mapa_cluster(grp_euc_ave, "Clustering, linkage average")
+```
+
+El enlace promedio usa el promedio de las distancias entre todos los estados de dos grupos. En este caso da el mismo resultado que el enlace simple: Chiapas y Tabasco quedan aislados, la Península forma su propio grupo y el resto de los estados queda en un solo grupo.
+
+
+### Ward.D2
+
+```{r}
+#| warning: false
+#| fig-width: 10
+#| fig-height: 8
+
+euc_ward2_hc <- hclust(dist.eucl, method = "ward.D2")
+fviz_dend(euc_ward2_hc, k = 5, cex = 0.7, k_colors = "jco", rect = TRUE,
+          rect_border = "jco", rect_fill = TRUE)
+
+grp_euc_ward2 <- cutree(euc_ward2_hc, k = 5)
+
+fviz_cluster(list(data = alimentos_num, cluster = grp_euc_ward2),
+             palette = "jco", ellipse.type = "convex", repel = TRUE,
+             show.clust.cent = FALSE, ggtheme = theme_bw())
+
+mapa_cluster(grp_euc_ward2, "Clustering, linkage Ward")
+```
+
+El método de Ward une los grupos que menos aumentan la variación interna, por lo que genera grupos más parejos. Con 5 grupos se obtienen:
+
+- **Tabasco**, que queda solo por su alto gasto en carnes.
+- **Península:** Campeche, Quintana Roo y Yucatán.
+- **Centro-occidente:** Aguascalientes, Baja California, Colima, Ciudad de México, Jalisco, Michoacán, Nayarit y Querétaro.
+- **Norte:** Baja California Sur, Coahuila, Chihuahua, Durango, Nuevo León, San Luis Potosí, Sinaloa, Sonora y Tamaulipas.
+- **Centro-sur:** Chiapas, Guanajuato, Guerrero, Hidalgo, Estado de México, Morelos, Oaxaca, Puebla, Tlaxcala, Veracruz y Zacatecas.
+
+Junto con el enlace completo, es el método que da los grupos más útiles, ya que se parecen bastante a las zonas geográficas.
+
+:::
+
+## K-means
+
+::: panel-tabset
+### K = 3
+
+```{r}
+#| fig-width: 9
+#| fig-height: 7
+
+set.seed(123)
+km3 <- kmeans(alimentos_num, 3, nstart = 25)
+
+fviz_cluster(km3, data = alimentos_num, palette = "jco",
+             ellipse.type = "euclid", star.plot = TRUE, ggtheme = theme_bw())
+
+mapa_cluster(km3$cluster, "K means, K = 3", paleta = "Set2")
+```
+
+Con K = 3, el algoritmo forma un grupo de alto gasto en otros alimentos y bebidas (Campeche, Quintana Roo, Yucatán, Coahuila, Durango y Nuevo León), un grupo de canasta tradicional con mayor peso en carnes y verduras (principalmente estados del Centro y del Sur, como Chiapas, Oaxaca, Tabasco, Veracruz, Puebla y Tlaxcala) y un tercer grupo con mayor gasto en comida fuera de casa (como Ciudad de México, Jalisco, Aguascalientes y varios estados del Norte).
+
+
+### K = 4
+
+```{r}
+#| fig-width: 9
+#| fig-height: 7
+
+set.seed(123)
+km4 <- kmeans(alimentos_num, 4, nstart = 25)
+
+fviz_cluster(km4, data = alimentos_num, palette = "jco",
+             ellipse.type = "euclid", star.plot = TRUE, ggtheme = theme_bw())
+
+mapa_cluster(km4$cluster, "K means, K = 4", paleta = "Set2")
+
+table(Cluster = km4$cluster, Zona = alimentos$ZONA)
+```
+
+Con K = 4, los grupos se mantienen muy parecidos a los de K = 3, pero Chiapas y Tabasco se separan para formar su propio grupo, ya que son los estados con mayor gasto en carnes del país. La tabla de clusters por zona muestra que los grupos no coinciden exactamente con Norte, Centro y Sur, pero sí se concentran en ciertas regiones, lo que confirma que la ubicación geográfica influye en el patrón de consumo.
+
+:::
+
+# Conclusiones
+
+El análisis muestra que la forma en que los estados distribuyen su gasto en alimentos está muy relacionada con la región del país:
+
+- **EDA:** las carnes son uno de los rubros principales del gasto en alimentos (17.53% en promedio). La mayoría de los estados destina entre 15% y 19%, con un valor atípico muy alto en Tabasco (30.33%).
+- **Intervalos y pruebas de hipótesis:** el intervalo del Norte no se cruza con el del Sur; la prueba t confirma que el Norte gasta menos que el promedio nacional y que el Norte y el Sur son diferentes (p ≈ 0.013). En cambio, el Sur no resultó significativamente mayor que el promedio, por ser un grupo pequeño y muy heterogéneo.
+- **ANOVA y Tukey:** el gasto en carnes sí difiere entre zonas (F = 7.62, p = 0.0022) y la zona explica cerca de un tercio de las diferencias. La diferencia significativa se da entre el Norte y el Sur, mientras que el Centro funciona como zona de transición.
+- **VIF y PCA:** varios rubros presentan multicolinealidad fuerte (VIF > 10), lo que justifica el PCA. El primer componente opone una canasta tradicional preparada en casa (verduras, cereales, azúcar, aceites) a un consumo con más bebidas, alimentos procesados y comida fuera de casa.
+- **Clusters:** sin conocer las zonas, los métodos de agrupamiento forman grupos con una clara relación geográfica. La Península de Yucatán aparece como un grupo propio en todos los métodos, y Tabasco y Chiapas se separan como los estados más atípicos.
+
+**Limitaciones:** se cuenta con solo 32 observaciones (una por estado), los datos no siguen una distribución normal por la presencia de valores atípicos y el Sur presenta una varianza mucho mayor que el Norte, lo que afecta los supuestos del ANOVA. Además, como los rubros suman 100%, fue necesario excluir una categoría en el cálculo del VIF y el último componente del PCA tiene un eigenvalor cercano a cero.
