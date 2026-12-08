@@ -1,0 +1,256 @@
+---
+title: "CRECIMIENTO EN REDES SOCIALES (INSTAGRAM)"
+author: "VIURQUIS NAVA DULCE MARÍA"
+format:
+  html:
+    code-fold: true
+    code-tools: true
+---
+
+# Análisis estadístico del alcance e interacción de una cuenta empresarial de eventos sociales de Instagram
+
+## Problema
+
+La empresa utiliza Instagram como medio de promoción, pero necesita identificar qué tan efectivo es actualmente su contenido y qué aspectos de su estrategia digital representan oportunidades de mejora.
+
+## Objetivo
+
+Estimar el promedio de visualizaciones por publicación mediante un intervalo de confianza y analizar los indicadores de desempeño de la cuenta para proponer estrategias que favorezcan un mayor alcance e interacción con clientes potenciales.
+
+## Técnica Estadística
+
+INTERVALO DE CONFIANZA PARA $\theta$
+
+$\theta$ = Promedio de visualizaciones por publicación.
+
+## Propuesta de Mejora
+
+Con base en los resultados, determinar qué indicadores y tipos de contenido deberían recibir mayor atención dentro de la estrategia de Instagram.
+
+# 1. Carga de Datos
+
+Se cargó la base con los 80 contenidos publicados por la cuenta en los últimos 12 meses (72 publicaciones y 8 Reels), obtenida de las estadísticas de Instagram.
+
+```{r}
+#| label: cargar-datos
+
+library(readxl)
+
+# Leemos la hoja con los 80 contenidos
+datos <- read_excel("BASE_DATOS_2.xlsx", sheet = "Base_80")
+datos <- as.data.frame(datos)
+
+# Revisamos que todo esté bien
+dim(datos)          # cuántas filas y columnas
+head(datos)         # las primeras 6 filas
+table(datos$Tipo)   # cuántas publicaciones y cuántos Reels
+```
+
+# 2. Selección aleatoria de datos
+
+Se realizó un muestreo aleatorio estratificado proporcional: 18 publicaciones y 2 Reels. Se fijó la semilla 2026 para que la selección se pueda reproducir.
+
+```{r}
+#| label: muestra-piloto
+
+set.seed(2026)   # nuestra semilla (no se cambia)
+
+# Separamos las dos "bolsas"
+publicaciones <- datos[datos$Tipo == "Publicación", ]
+reels         <- datos[datos$Tipo == "Reel", ]
+
+# Sacamos los papelitos
+piloto_pub  <- publicaciones[sample(nrow(publicaciones), 18), ]
+piloto_reel <- reels[sample(nrow(reels), 2), ]
+
+# Juntamos todo en una sola muestra
+piloto <- rbind(piloto_pub, piloto_reel)
+
+# Vemos cuáles salieron, ordenados por ID
+piloto <- piloto[order(piloto$ID), ]
+piloto[, c("ID", "Tipo", "Fecha", "Visualizaciones", "Cifra redondeada (k)")]
+```
+
+# 3. Estadísticas de muestra piloto
+
+Los contenidos con cifras redondeadas por Instagram (≥ 1 k) se sustituyeron por su valor exacto, consultado en las estadísticas individuales. Después se calcularon la media y la desviación estándar de las visualizaciones.
+
+```{r}
+#| label: estadisticos-piloto
+
+# Reemplazamos los valores redondeados por los exactos
+piloto$Visualizaciones[piloto$ID == 5]  <- 1535
+piloto$Visualizaciones[piloto$ID == 19] <- 1581
+piloto$Visualizaciones[piloto$ID == 24] <- 2059
+piloto$Visualizaciones[piloto$ID == 54] <- 1249
+piloto$Visualizaciones[piloto$ID == 74] <- 1342
+
+# Estadísticos del piloto
+n_piloto <- nrow(piloto)
+media_piloto <- mean(piloto$Visualizaciones)
+sd_piloto <- sd(piloto$Visualizaciones)
+
+n_piloto
+media_piloto
+sd_piloto
+```
+# 4. Justificación del tamaño de muestra
+
+Con la fórmula n = (z·σ/E)², usando s como estimación de σ y un margen de error de 5% de la media, el tamaño de muestra requerido supera el tamaño de la población (N = 80). Por la alta variabilidad de las visualizaciones, ese nivel de precisión no se puede alcanzar, así que se trabajó con la muestra de 20 contenidos y se reporta el margen de error obtenido (±227 visualizaciones, aprox. 27% de la media).
+
+```{r}
+#| label: tamano-muestra
+
+E_deseado <- 0.05 * media_piloto
+n_requerido <- (qnorm(0.975) * sd_piloto / E_deseado)^2
+n_requerido   # ≈ 525, mayor que N = 80
+```
+
+# 5. Intervalo de confianza del 95% para θ
+
+Como la varianza poblacional es desconocida, se utiliza la distribución t de Student con n − 1 grados de libertad.
+
+```{r}
+#| label: intervalo-confianza
+
+alpha <- 0.05
+gl <- n_piloto - 1                       # grados de libertad
+t_alpha <- qt(1 - alpha/2, df = gl)      # valor t de tablas
+
+error <- t_alpha * sd_piloto / sqrt(n_piloto)   # margen de error
+lim_inf <- media_piloto - error
+lim_sup <- media_piloto + error
+
+t_alpha
+error
+c(lim_inf, lim_sup)
+error / media_piloto    # margen como % de la media
+```
+
+# 6. Verificación del supuesto de normalidad
+
+El intervalo con la distribución t supone que la población es normal. Se revisa este supuesto de forma gráfica y con la prueba de Shapiro-Wilk.
+
+```{r}
+#| label: normalidad
+
+par(mfrow = c(1, 2))   # dos gráficas lado a lado
+
+hist(piloto$Visualizaciones,
+     main = "Histograma de visualizaciones",
+     xlab = "Visualizaciones", ylab = "Frecuencia",
+     col = "#CD00CD")
+
+qqnorm(piloto$Visualizaciones, main = "Gráfica Q-Q normal")
+qqline(piloto$Visualizaciones, col = "#8B1C62")
+
+par(mfrow = c(1, 1))
+
+shapiro.test(piloto$Visualizaciones)
+```
+
+## Interpretación
+
+Como el valor p (0.023) es menor que 0.05, se rechaza la hipótesis de normalidad: las visualizaciones presentan sesgo a la derecha, es decir, la mayoría de los contenidos tiene pocas visualizaciones y unos cuantos tienen muchas más.
+
+# 7. Comparación con el valor poblacional
+
+Dado que se cuenta con los datos de los 80 contenidos, se calcula el promedio poblacional para verificar si el intervalo estimado lo contiene. Este valor es aproximado, porque Instagram redondea las cifras mayores a mil.
+
+```{r}
+#| label: comparacion-poblacion
+
+# Pasamos también a la base completa los 5 valores exactos
+datos$Visualizaciones[datos$ID == 5]  <- 1535
+datos$Visualizaciones[datos$ID == 19] <- 1581
+datos$Visualizaciones[datos$ID == 24] <- 2059
+datos$Visualizaciones[datos$ID == 54] <- 1249
+datos$Visualizaciones[datos$ID == 74] <- 1342
+
+theta_real <- mean(datos$Visualizaciones)
+theta_real
+
+# ¿El intervalo contiene a theta?
+theta_real > lim_inf & theta_real < lim_sup
+```
+
+## Interpretación
+
+Con un nivel de confianza del 95%, se estima que el promedio de visualizaciones por publicación de la cuenta se encuentra entre 603 y 1,057. Esto significa que, si repitiéramos el muestreo muchas veces, el 95% de los intervalos construidos así contendrían el verdadero promedio.
+
+# 8. Análisis complementario de indicadores
+
+Para sustentar la propuesta de mejora, se comparan las visualizaciones según el tipo y la clasificación del contenido, se revisa qué indicador de interacción se relaciona más con las visualizaciones y se analiza la frecuencia de publicación.
+
+```{r}
+#| label: analisis-complementario
+#| warning: false
+
+# 1. Vistas promedio por tipo y por clasificación
+aggregate(Visualizaciones ~ Tipo, data = datos, FUN = mean)
+aggregate(Visualizaciones ~ `Clasificación`, data = datos, FUN = mean)
+
+boxplot(Visualizaciones ~ `Clasificación`, data = datos,
+        main = "Visualizaciones por tipo de contenido",
+        xlab = "", ylab = "Visualizaciones", col = "#CD00CD")
+
+# 2. ¿Qué indicador va más de la mano con las vistas? (correlación)
+cor(datos$Visualizaciones,
+    datos[, c("Me gusta", "Comentarios", "Reposts", "Compartidos")])
+
+# 3. ¿Cuántas publicaciones hubo por mes?
+datos$Mes <- substr(datos$Fecha, 4, 10)
+table(datos$Mes)
+```
+
+## Interpretación 
+
+Los resultados muestran que el contenido de portafolio de bodas obtiene más visualizaciones que el contenido estético, que los compartidos son el indicador más relacionado con las visualizaciones y que las publicaciones se concentran en pocos meses del año.
+
+# 9. Limitaciones
+
+- **Supuesto de normalidad.** El intervalo con la distribución t supone una población normal; sin embargo, la prueba de Shapiro-Wilk (p = 0.023) indica que las visualizaciones no siguen una distribución normal y presentan sesgo a la derecha. Aunque el intervalo t es relativamente robusto, el tamaño de muestra (n = 20) es pequeño.
+
+- **Margen de error amplio.** No fue posible alcanzar el margen de error de 5% planteado inicialmente, ya que requería una muestra mayor que la población. El margen obtenido (±227 visualizaciones, aprox. 27% de la media) refleja la alta variabilidad entre publicaciones.
+
+- **Cifras redondeadas.** Instagram muestra redondeadas las cifras mayores a mil (27 de los 80 contenidos). Solo se consultaron los valores exactos de los contenidos de la muestra, por lo que el promedio poblacional usado para la comparación es aproximado.
+
+- **Tiempo de exposición distinto.** Las visualizaciones son acumuladas, así que las publicaciones más antiguas han tenido más tiempo para sumar vistas que las recientes.
+
+- **Pocos Reels.** Solo hay 8 Reels en el periodo (2 en la muestra), lo que impide comparar formatos con solidez.
+
+- **Clasificación del contenido.** La clasificación (portafolio, promocional, estética) se hizo con base en el texto de cada publicación, por lo que tiene un componente de criterio propio.
+
+- **Alcance de las métricas.** Las visualizaciones no equivalen a personas distintas ni a clientes. Los datos permiten identificar asociaciones entre indicadores, pero no demostrar que una métrica cause la contratación de servicios.
+
+# 10. Conclusiones
+
+Se estimó el promedio poblacional de visualizaciones por publicación ($\theta$) de la cuenta de Instagram de la empresa, considerando como población los 80 contenidos publicados en los últimos 12 meses. A partir de una muestra aleatoria estratificada de n = 20 contenidos, se obtuvo un intervalo de confianza del 95% para $\theta$ de \[603.04, 1,057.16\] visualizaciones. Esto significa que, si se repitiera el muestreo muchas veces, el 95% de los intervalos construidos de esta forma contendrían el verdadero valor de $\theta$. Al contar con los datos de los 80 contenidos, se comprobó que el valor real de $\theta$ (aprox. 923 visualizaciones) se encuentra dentro del intervalo estimado, lo que respalda la estimación obtenida. Entre las principales limitaciones se encuentran que las visualizaciones no siguen una distribución normal (prueba de Shapiro-Wilk, valor p = 0.023), que el margen de error resultó amplio (aprox. 27% de la media) debido a la alta variabilidad entre publicaciones, y que Instagram redondea las cifras mayores a mil.
+
+# 11. Propuestas de Mejora
+
+1.  **Constancia en las publicaciones:** Se encontró que en los periodos de abril a julio y de septiembre a noviembre no hubo publicaciones, y que cuando se publica normalmente se hace en ráfagas (por evento). Se recomienda mantener constancia en las publicaciones y evitar que pasen varios meses sin contenido, por ejemplo, mediante un calendario de contenido con publicaciones semanales, guardando el material obtenido de cada evento y repartiéndolo de manera óptima.
+
+2.  **Priorizar el contenido de eventos:** Las publicaciones de eventos realizados obtuvieron en promedio alrededor de 1,015 visualizaciones, frente a aproximadamente 430 de las publicaciones estéticas. Por ello, se recomienda priorizar el contenido de los eventos y usar las publicaciones estéticas solo como complemento.
+
+3.  **Contenido orientado a compartir:** Los compartidos fueron el indicador más relacionado con las visualizaciones (r = 0.58), y solo 11 de los 80 contenidos recibieron comentarios. Se recomienda crear contenido pensado para compartirse y generar conversación, como tips para futuras novias o parejas comprometidas, el antes y el después del montaje de los eventos, o detalles más íntimos del proceso, ya que este tipo de contenido podría despertar mayor interés de futuros clientes en la empresa.
+
+4.  **Probar más Reels:** En el periodo analizado solo se publicaron 8 Reels, por lo que no es posible concluir si este formato genera mayor alcance que las publicaciones. Se recomienda publicar más Reels durante un periodo determinado para medir su alcance y compararlo con el de las publicaciones tradicionales.
+
+En conjunto, estas acciones buscan aumentar el alcance y la interacción de la cuenta, favoreciendo su exposición ante clientes potenciales.
+
+# Declaración de IA
+
+En la elaboración de este proyecto se utilizaron herramientas de inteligencia artificial (ChatGPT y Claude) como apoyo en:
+
+- La planeación del proyecto y la definición de la técnica, la población y la muestra.
+- La captura de las métricas de Instagram a partir de grabaciones de pantalla del panel de estadísticas.
+- La escritura del código en R.
+- La revisión de la redacción del documento.
+
+La selección del tema, la obtención de los datos de la cuenta, la consulta de los valores exactos, la ejecución del análisis en R y la redacción de las conclusiones y la propuesta de mejora fueron realizadas por la autora, quien revisó y validó todos los resultados.
+
+# Referencias 
+
+- Notas del curso de Estadística Aplicada, Segunda Parte. Capítulo 5: Estimación por intervalos. https://cyebram.quarto.pub/ea_notas2/
+- Datos: estadísticas de la cuenta de Instagram de la empresa (Oficial Double A), periodo diciembre 2025 – agosto 2026. (https://www.instagram.com/oficial.doublea?lqvp=MWV4c2x0cnJpdXNzZw%3D%3D)
